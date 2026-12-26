@@ -1,0 +1,5 @@
+dd/
+out/
+*.xcodeproj
+Info.plist
+.DS_Store

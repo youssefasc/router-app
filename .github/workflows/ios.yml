@@ -1,0 +1,30 @@
+name: IPA
+on: [push, workflow_dispatch]
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: (which xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen) && xcodegen generate
+      - name: IPA
+        run: |
+          set -o pipefail
+          xcodebuild -project Router.xcodeproj -scheme Router -configuration Release -sdk iphoneos -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build 2>&1 | grep -E "error:|BUILD"
+          mkdir -p out/Payload && cp -R dd/Build/Products/Release-iphoneos/Router.app out/Payload/ && cd out && zip -qry Router.ipa Payload && rm -rf Payload
+      - name: Simulator check
+        run: |
+          DEV=$(xcrun simctl list devices available -j | python3 -c "import sys,json,re;d=json.load(sys.stdin)['devices'];c=[(k,x['udid']) for k in d if 'iOS' in k for x in d[k] if re.fullmatch(r'iPhone \d+ Pro',x['name'])];print(sorted(c)[-1][1])")
+          xcrun simctl boot $DEV; xcrun simctl bootstatus $DEV -b >/dev/null
+          xcodebuild -project Router.xcodeproj -scheme Router -destination "id=$DEV" -derivedDataPath dd build 2>&1 | grep -E "error:|BUILD"
+          node mock/server.js > out/mock.log 2>&1 & sleep 1
+          xcrun simctl install $DEV dd/Build/Products/Debug-iphonesimulator/Router.app
+          xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099 -testpw router-pw; sleep 15; xcrun simctl io $DEV screenshot out/home.png
+          xcrun simctl terminate $DEV eg.router.app
+          # فتح تاني من غير باسورد: لازم يدخل لوحده
+          xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099; sleep 12; xcrun simctl io $DEV screenshot out/second-open.png
+          cat out/mock.log; test "$(grep -c LOGIN-OK out/mock.log)" -ge 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: router, path: out}
