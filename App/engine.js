@@ -8,7 +8,7 @@ const Keychain = { contains: k => Native.kcGet(k) != null, get: k => Native.kcGe
 const FileManager = { local: () => ({ joinPath: (a, b) => b, documentsDirectory: () => "", fileExists: f => Native.load(f) != null, readString: f => Native.load(f), writeString: (f, s) => Native.store(f, s) }) };
 class Request {
   constructor(u) { this.url = u; this.method = "GET"; this.headers = {}; this.timeoutInterval = 15; }
-  loadString() { return new Promise((ok, no) => Native.http(JSON.stringify({ url: this.url, method: this.method, headers: this.headers, body: this.body || "", timeout: this.timeoutInterval }), (err, status, cookies, text) => { if (err) return no(new Error(err)); this.response = { statusCode: status, cookies: JSON.parse(cookies) }; ok(text); })); }
+  loadString() { return new Promise((ok, no) => Native.http(JSON.stringify({ url: this.url, method: this.method, headers: this.headers, body: this.body || "", timeout: this.timeoutInterval, single: !!this.single }), (err, status, cookies, text) => { if (err) return no(new Error(err)); this.response = { statusCode: status, cookies: JSON.parse(cookies) }; ok(text); })); }
 }
 // برنامج الراوتر - ZTE G5TS وراوترات وي
 // بيكلم الراوتر مباشرة على شبكة البيت. مفيش أي بيانات بتطلع برة موبايلك.
@@ -239,6 +239,8 @@ const WEB = { source_module: "web", cid: 1 };
 const uci = async (config, section) => (await call("uci", "get", { config, section })).values || {};
 
 // ===== الواي فاي: مساعدات =====
+async function waitNet() { await sleep(5000); for (let i = 0; i < 20; i++) { if (connected(await soft(call("zwrt_data", "get_wwaniface", WEB)))) return true; await sleep(3000); } return false; }
+const domains = async () => { const v = (await call("uci", "get", { config: "zwrt_router", type: "domain_filter" })).values || {}; return Object.keys(v).filter(k => v[k] && v[k].fqdn && v[k].target === "DROP" && !v[k].mac).map(k => ({ id: k, site: v[k].fqdn })); };
 async function apNames() {
   const r = await call("zwrt_wlan", "iface_report");
   const a = list(r.ifaces).filter(i => i.section_name && !/sta|backhaul/.test(i.section_name));
@@ -281,6 +283,8 @@ const autoMe = items => { const ip = Phone.ip(), x = ip && items.find(i => i.onl
 const guard = mac => { mac = MAC(mac); if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) throw new Error("عنوان الجهاز مش صحيح."); if (!S.me) throw new Error("حدد موبايلك الأول من قايمة الأجهزة، عشان ما تقفلش على نفسك."); if (mac === MAC(S.me)) throw new Error("ده موبايلك إنت. مش هينفع تمنعه من هنا."); return mac; };
 const connected = w => !!w && /connected/.test(String(w.connect_status || "")) && !/disconnected/.test(String(w.connect_status || ""));
 
+const cellOf = n => { const b = String(n.nr5g_action_band || "").replace(/\D/g, ""), t = String(n.network_type || ""); return /SA|NR|5G/i.test(t) && !/ENDC|NSA/i.test(t) && b && n.nr5g_pci && n.nr5g_action_channel ? { pci: String(n.nr5g_pci), ch: String(n.nr5g_action_channel), band: b } : null; };
+
 // ===== رسايل =====
 const smsHex = t => { let o = ""; for (let i = 0; i < t.length; i++) o += t.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0"); return o; };
 const unSms = h => { let o = ""; for (let i = 0; i + 4 <= h.length; i += 4) { const c = parseInt(h.substr(i, 4), 16); if (c && c !== 9) o += String.fromCharCode(c); } return o; };
@@ -304,15 +308,17 @@ const shape = v => Array.isArray(v) ? (v.length ? [v.length, shape(v[0])] : []) 
 // ===== راوترات تانية (وي وغيرها) =====
 // كل عيلة ليها طريقة دخول وأوامر مختلفة، بس كلها بترجع نفس الشكل للواجهة.
 const NET = { jar: {}, last: null };
+const DIAG = []; // آخر خطوات الاتصال، من غير أي بيانات شخصية
 const formEnc = o => Object.keys(o).map(k => encodeURIComponent(k) + "=" + encodeURIComponent(o[k])).join("&");
 async function web(method, path, opt = {}) {
   const q = new Request((opt.base || R.base) + path);
-  q.method = method; q.timeoutInterval = opt.timeout || 15; q.allowInsecureRequest = true;
+  q.single = true; q.method = method; q.timeoutInterval = opt.timeout || 15; q.allowInsecureRequest = true;
   const b = opt.base || R.base, jar = Object.keys(NET.jar).map(k => k + "=" + NET.jar[k]).join("; ");
   q.headers = { Referer: b + "/", ...(method === "POST" ? { Origin: b } : {}), "X-Requested-With": "XMLHttpRequest", ...(jar ? { Cookie: jar } : {}), ...(opt.headers || {}) };
   if (method === "POST") q.body = opt.body || "";
-  let t; try { t = await q.loadString(); } catch (e) { throw new RouterError("مفيش اتصال بالراوتر. اتأكد إنك على الواي فاي بتاعه.", "net"); }
-  const r = q.response || {}; for (const c of list(r.cookies)) NET.jar[c.name] = c.value;
+  const step = method + " " + b.slice(0, 5) + " " + path.split("?")[0]; if (DIAG.length > 60) DIAG.splice(0, 20);
+  let t; try { t = await q.loadString(); } catch (e) { DIAG.push(step + " x " + String(e.message || e).slice(0, 60)); throw new RouterError("مفيش اتصال بالراوتر. اتأكد إنك على الواي فاي بتاعه.", "net"); }
+  const r = q.response || {}; DIAG.push(step + " " + r.statusCode + " " + (t || "").length); for (const c of list(r.cookies)) if (/^(deleted)?$/.test(c.value)) delete NET.jar[c.name]; else NET.jar[c.name] = c.value;
   return { status: r.statusCode || 200, text: t || "" };
 }
 const lost = () => new RouterError("جلسة الراوتر خلصت.", "denied");
@@ -393,6 +399,12 @@ const HW = {
     }
   },
   reboot() { return this.cmd("/api/service/reboot.cgi"); },
+  async newIp() { // فصل ووصل الخط، والشركة بتدي عنوان جديد غالبًا
+    const get = async () => { const w = this.arr(await this.get("/api/ntwk/wan")).filter(i => i.ID); return w.find(i => /INTERNET/i.test(i.ServiceList || "") && i.ConnectionStatus === "Connected"); };
+    const o = await get(); if (!o) throw new Error("خط النت مش متصل دلوقتي."); await this.cmd("/api/ntwk/wan", { action: "pppreset", data: { ID: o.ID } });
+    for (let i = 0; i < 20; i++) { await sleep(3000); const n = await soft(get()); if (n) return { changed: n.IPv4Addr && o.IPv4Addr ? n.IPv4Addr !== o.IPv4Addr : null }; }
+    throw new Error("الخط لسه ما رجعش. استنى دقيقة وحدّث.");
+  },
 };
 
 // ---- Huawei DN8245V ----
@@ -404,7 +416,7 @@ const ON = {
   async get(p) { const r = await web("GET", p); if (r.status === 404) throw new RouterError("الصفحة دي مش موجودة في نسخة راوترك.", "status"); return this.check(r); },
   async cgi(page, kind, x, fields, timeout) {
     const f = "html/bbsp/" + page + "/" + page + ".asp", tk = this.token(await this.get("/" + f)); if (!tk) throw new RouterError("مقدرتش أقرا رمز الأمان من الراوتر.", "format");
-    const r = await web("POST", "/html/bbsp/" + page + "/" + kind + ".cgi?x=" + x + "&RequestFile=" + f, { body: formEnc({ ...fields, "x.X_HW_Token": tk }), headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: R.base + "/" + f }, timeout: timeout || 30 });
+    const r = await web("POST", "/html/bbsp/" + page + "/" + kind + ".cgi?" + (x ? (/^\w=/.test(x) ? x : "x=" + x) + "&" : "") + "RequestFile=" + f, { body: formEnc({ ...fields, "x.X_HW_Token": tk }), headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: R.base + "/" + f }, timeout: timeout || 30 });
     const t = this.check(r), e = t.match(/errCode\s*=\s*['"]?([0-9a-fx]+)/i); if (r.status >= 400 || e && !/^(0|0x0)$/.test(e[1])) throw new RouterError("الراوتر رفض التعديل.", "status");
   },
   async login() {
@@ -455,6 +467,26 @@ const ON = {
     throw new Error("ملقتش أمر الريستارت في نسخة راوترك. اعمله من صفحة الراوتر الأصلية.");
   },
 };
+
+// تحديد سرعة جهاز على DN8245V: حد للسرعة + قاعدة على عنوان الجهاز في الاتجاهين
+Object.assign(ON, {
+  async qos() {
+    const t = await this.get("/html/bbsp/qosconfig/qosconfig.asp"), e = this.calls(t, "QosSmartEnableInfo")[0]; if (!e) throw new RouterError("تحديد السرعة مش متاح في نسختك.", "status");
+    return { on: e[1] === "1", up: num(e[2]) || 0, down: num(e[3]) || 0, pol: this.calls(t, "QosSmartRateItem").filter(a => a.length > 3).map(a => ({ id: a[0].split(".").pop(), rate: num(a[2]) || 0, on: a[3] === "1" })), rules: this.calls(t, "QosSmartItem").filter(a => a.length > 17).map(a => ({ id: a[0], pol: a[16], src: MAC(a[17]), dst: MAC(a[18]) })) };
+  },
+  async limit(mac) { const q = await this.qos(), r = q.rules.find(x => x.dst === mac), p = r && q.pol.find(x => x.id === r.pol && x.on); return p ? p.rate / 1e6 : 0; },
+  async setLimit(mac, mbps) {
+    const Q = "InternetGatewayDevice.QueueManagement"; let q = await this.qos(); const old = q.rules.filter(r => r.src === mac || r.dst === mac);
+    if (old.length) await this.cgi("qosconfig", "del", "", Object.fromEntries(old.map(r => [r.id, ""])));
+    if (!mbps) return;
+    if (!q.on || !q.up || !q.down) { const d = this.calls(await soft(this.get("/html/ssmp/deviceinfo/dslinfo.asp"), ""), "DSLInfo")[0] || []; await this.cgi("qosconfig", "set", "z=" + Q, { "z.X_HW_Bandwidth": num(d[2]) || 4095, "z.X_HW_Down_Bandwidth": num(d[3]) || 36864 }); }
+    const bps = Math.round(mbps * 1000) * 1000, find = async () => (await this.qos()).pol.find(p => p.rate === bps && p.on); let p = await find();
+    if (!p) { await this.cgi("qosconfig", "add", "y=" + Q + ".Policer", { "y.CommittedRate": bps, "y.CommittedBurstSize": bps, "y.PeakRate": bps, "y.PeakBurstSize": bps, "y.PolicerEnable": 1 }); p = await find(); if (!p) throw new Error("الراوتر ما حفظش حد السرعة."); }
+    const rule = f => this.cgi("qosconfig", "add", "x=" + Q + ".Classification", { "x.X_HW_Dircetion": "inbound", "x.ClassInterface": "ALLLAN", "x.SourceMACAddress": "", "x.DestMACAddress": "", "x.DestIP": "", "x.DestMask": "", "x.SourceIP": "", "x.SourceMask": "", "x.Protocol": -1, "x.DestPort": -1, "x.DestPortRangeMax": -1, "x.SourcePort": -1, "x.SourcePortRangeMax": -1, "x.DSCPMark": -1, "x.EthernetPriorityMark": -1, "x.X_HW_OutHardwareQueue": 0, "x.ClassPolicer": p.id, ...f });
+    await rule({ "x.DestMACAddress": mac }); await sleep(300);
+    try { await rule({ "x.SourceMACAddress": mac }); } catch (e) { if (e.kind !== "status") throw e; } // الرفع مش مدعوم في كل النسخ
+  },
+});
 
 // ---- ZTE H168N / H188A / H288A (شكلين من السوفت وير) ----
 const ZT = {
@@ -558,11 +590,123 @@ const ZT = {
   async reboot() { try { if (this.v2) await this.write("rebootAndReset", "devmgr_restartmgr_lua", "Restart", {}, 8); else await this.write("ManagDiag_DeviceManag", "deviceManag", "Restart", {}, 8); } catch (e) { if (e.kind !== "net") throw e; } },
 };
 
+// ---- TP-Link VN020-F3 وعيلتها (تجريبي: متجرب على راوتر وهمي بس) ----
+const modpow = (m, E, N) => { let r = 1n; m %= N; while (E > 0n) { if (E & 1n) r = r * m % N; m = m * m % N; E >>= 1n; } return r; };
+const TP = {
+  Z: "0,0,0,0,0,0", mode: "", k: null, tok: "", aes: null, page: "", no: new Set(),
+  // المفتاح العام بيقول لنا الراوتر بيستخدم أنهي طريقة دخول، من غير ما نبعت الباسورد
+  async probe() {
+    const get = async (m, p, body) => {
+      for (let i = 0; i < 2; i++) try { const r = await web(m, p, { body, timeout: 8, headers: { "Content-Type": "text/plain" } }); if (r.status !== 500 || i) { const f = k => (r.text.match(new RegExp("\\b" + k + "[\"']?\\s*[:=]\\s*[\"']?([0-9a-fA-F]+)")) || [])[1], nn = f("nn"), ee = f("ee"); return nn && ee && nn.length >= 128 ? { nn, ee, seq: f("seq") } : null; } } catch (e) { if (i) return null; await sleep(300); }
+      return null;
+    };
+    this.k = null; let k;
+    if ((k = await get("POST", "/cgi/getGDPRParm")) && k.seq) { this.k = k; this.mode = "act"; return true; }
+    if ((k = await get("POST", "/cgi/getParm") || await get("GET", "/cgi/getParm"))) {
+      this.k = k; this.mode = "plain"; if (!k.seq) return true;
+      let src = this.page; for (const p of ["/js/lib.js", "/js/encrypt.js"]) try { const r = await web("GET", p, { timeout: 8 }); if (r.status === 200) src += r.text; } catch (e) {}
+      if (/cgi_gdpr/.test(src)) this.mode = "query"; return true;
+    }
+    if ((k = await get("POST", "/cgi?8", "[/cgi/getParm#" + this.Z + "#" + this.Z + "]0,0\r\n")) && k.seq) { this.k = k; this.mode = "old"; return true; }
+    return false;
+  },
+  rsa(bytes, pkcs) {
+    const { nn, ee } = this.k, size = nn.length / 2, N = BigInt("0x" + nn), E = BigInt("0x" + ee); let o = "";
+    if (pkcs) { const n = size - bytes.length - 3; if (n < 8) throw new Error("الباسورد ده أطول من اللي الراوتر بيقبله."); let pad = []; while (pad.length < n) pad = pad.concat(random(32).filter(x => x)); return modpow(BigInt("0x" + hex([0, 2, ...pad.slice(0, n), 0, ...bytes])), E, N).toString(16).padStart(nn.length, "0"); }
+    for (let i = 0; i < bytes.length; i += size) { const b = bytes.slice(i, i + size); while (b.length < size) b.push(0); o += modpow(BigInt("0x" + hex(b)), E, N).toString(16).padStart(nn.length, "0"); }
+    return o;
+  },
+  seal(s, full) { const d = Native.aesEnc(this.aes.key, this.aes.iv, s); return { d, sign: this.rsa(utf8((full ? "key=" + this.aes.key + "&iv=" + this.aes.iv + "&" : "") + "h=" + this.aes.h + "&s=" + (+this.k.seq + d.length))) }; },
+  async raw(types, body, full) {
+    const headers = { "Content-Type": "text/plain", ...(this.tok ? { TokenID: this.tok } : {}) };
+    if (this.mode === "plain") return web("POST", "/cgi?" + types, { body, headers });
+    const e = this.seal(types + "\r\n" + body, full || this.mode === "old"), r = await web("POST", "/cgi_gdpr", { body: "sign=" + e.sign + "\r\ndata=" + e.d + "\r\n", headers });
+    if (r.status !== 200) return r;
+    const t = Native.aesDec(this.aes.key, this.aes.iv, r.text.trim()); return t === null || t === undefined ? { status: 401, text: "" } : { status: 200, text: t };
+  },
+  async login() {
+    NET.jar = {}; this.tok = ""; if (!R.live) this.no.clear();
+    if (!await this.probe()) throw new RouterError("نسخة الراوتر بتستخدم طريقة دخول مختلفة.", "format");
+    const dig = () => random(16).map(x => x % 10).join(""), pw = R.password; this.aes = { key: dig(), iv: dig(), h: Native.md5(R.user + pw) }; let r;
+    const act = a => this.raw("8", "[/cgi/login#" + this.Z + "#" + this.Z + "]0,2\r\n" + a.join("\r\n") + "\r\n", true);
+    if (this.mode === "plain") r = await web("POST", "/cgi/login?UserName=" + this.rsa(utf8(R.user), true) + "&Passwd=" + this.rsa(utf8(b64(utf8(pw))), true) + "&Action=1&LoginStatus=0", { headers: { "Content-Type": "text/plain" } });
+    else if (this.mode === "query") { const e = this.seal(R.user + "\n" + pw, true); r = await web("POST", "/cgi/login?data=" + encodeURIComponent(e.d) + "&sign=" + e.sign + "&Action=1&LoginStatus=0&isMobile=0", { headers: { "Content-Type": "text/plain" } }); }
+    else if (this.mode === "act") r = await act(["UserName=" + R.user, "Passwd=" + b64(utf8(pw))]);
+    else r = await act(["username=" + R.user, "password=" + pw]);
+    const v = k => num((r.text.match(new RegExp(k + "[\"']?\\s*[:=]\\s*[\"']?(-?\\d+)")) || [])[1]), code = v("\\$\\.ret") !== null ? v("\\$\\.ret") : v("\\[error\\]") !== null ? v("\\[error\\]") : num((r.text.match(/\[error\](-?\d+)/) || [])[1]);
+    DIAG.push("login " + this.mode + " " + r.status + " ret=" + code);
+    const wait = v("currForbidTime"), tries = v("currAuthTimes");
+    if (code && wait > 0) { R.password = null; PENDING = null; throw locked(wait); }
+    if (code === 71233 || code && tries > 0) throw badPass();
+    if (r.status !== 200 || code) throw new RouterError("الراوتر رفض الدخول (" + (code || r.status) + "). لو صفحة الراوتر مفتوحة عند حد، اقفلها وجرب.", "busy");
+    const h = (await web("GET", "/")).text; this.tok = (h.match(/var\s+token\s*=\s*["']([^"']+)["']/) || [])[1] || "";
+    try { await this.acts([{ t: 1, o: "IGD_DEV_INFO" }]); } catch (e) { DIAG.push("check " + e.kind); throw e.kind === "net" ? e : new RouterError("الراوتر قبل الدخول بس ما ردش على البيانات. انسخ التقرير وابعته في الشات.", "format"); }
+  },
+  async acts(list) {
+    const edit = list.some(a => a.t > 1 && a.t < 5), types = list.map(a => a.t).join("&"), body = list.map((a, i) => { const f = a.a ? Object.keys(a.a).map(k => k + "=" + a.a[k]) : []; if (f.some(x => /[\r\n]/.test(x))) throw new Error("النص فيه سطر جديد."); return "[" + a.o + "#" + (a.s || this.Z) + "#" + this.Z + "]" + i + "," + f.length + "\r\n" + f.join("\r\n") + "\r\n"; }).join("");
+    let r; // القراية بس هي اللي بتتعاد، التعديل بيتبعت مرة واحدة
+    for (let i = 0; ; i++) { try { r = await this.raw(types, body); } catch (e) { if (edit || e.kind !== "net" || i > 1 || list[0].t === 7) throw e; await sleep(400); continue; } if (edit || i > 1 || ![500, 406].includes(r.status)) break; await sleep(300); }
+    if ([401, 403, 406, 500].includes(r.status)) throw lost();
+    const er = num((r.text.match(/\[error\](-?\d+)/) || [])[1]); if ([71145, -40101, -40102, -40103, -40104, -40401].includes(er)) throw lost();
+    if (r.status >= 400 || er) throw new RouterError("الراوتر رفض الأمر (" + (er || r.status) + ").", "status");
+    const out = list.map(() => []); let it = null;
+    for (const l of r.text.split(/\r?\n/)) {
+      const m = l.match(/^\[(\d+(?:,\d+){5})\](\d+)/), q = l.indexOf("=");
+      if (m) { it = { stack: m[1] }; if (out[+m[2]]) out[+m[2]].push(it); } else if (l[0] === "[") it = null; else if (it && q > 0) it[l.slice(0, q).toLowerCase()] = l.slice(q + 1);
+    }
+    return out;
+  },
+  async opt(o, t = 5) { // حاجات مش موجودة في كل النسخ: لو اترفضت مرة ما نسألش عنها تاني
+    if (this.no.has(o)) return [];
+    try { return (await this.acts([{ t, o }]))[0]; } catch (e) { if (e.kind !== "status" && !(e.kind === "denied" && R.again)) throw e; this.no.add(o); return []; }
+  },
+  async hosts() {
+    const st = {}; for (const s of await this.opt("STAT_ENTRY")) if (isMac(s.macaddress)) st[MAC(s.macaddress)] = (num(s.totalbytesrx) || 0) + (num(s.totalbytestx) || 0);
+    return (await this.acts([{ t: 5, o: "LAN_HOST_ENTRY" }]))[0].filter(h => isMac(h.macaddress)).map(h => row0(h.macaddress, { name: /^(unknown|--)?$/i.test(h.hostname || "") ? "" : h.hostname, ip: h.ipaddress || "", online: h.active !== "0", kind: h.x_tp_conntype === "0" ? "lan" : "wifi", band: { 1: "2.4G", 2: "2.4G", 3: "5G", 4: "5G" }[h.x_tp_conntype] || "", used: st[MAC(h.macaddress)] === undefined ? null : st[MAC(h.macaddress)] }));
+  },
+  async live() { const s = await this.opt("STAT_ENTRY"); if (!s.length) return { down: null, up: null }; const f = k => s.reduce((n, i) => n + (num(i[k]) || 0), 0); return rate(f("totalbytesrx"), f("totalbytestx")); },
+  async home() {
+    const u = await this.hosts(), w = [...await this.opt("WAN_PPP_CONN"), ...await this.opt("WAN_IP_CONN")].filter(i => i.connectionstatus && i.enable !== "0"), d = (await this.opt("WAN_DSL_INTF_CFG"))[0], l = await soft(this.live(), {}), t = v => num(v) === null ? null : num(v) / 10;
+    return { operator: "خط الإنترنت", type: "", online: w.length ? w.some(i => i.connectionstatus === "Connected") : null, users: u.filter(x => x.online).length, ...l, line: d && num(d.downstreamcurrrate) ? { down: num(d.downstreamcurrrate), up: num(d.upstreamcurrrate), max: num(d.downstreammaxrate), snr: t(d.downstreamnoisemargin) } : null };
+  },
+  async devices() { return { filter: false, items: (await this.hosts()).map(x => ({ ...x, blocked: false })) }; },
+  // وقف النت: قاعدة في جدار حماية الراوتر على عنوان الجهاز
+  async wall() { const [f, h, r] = [await this.opt("FIREWALL", 1), await this.opt("INTERNAL_HOST"), await this.opt("RULE")]; if (!f[0] || f[0].enable === undefined || this.no.has("RULE") || this.no.has("INTERNAL_HOST")) return null; const own = x => !x.isparentctrl || x.isparentctrl === "0"; return { on: f[0].enable === "1", allow: f[0].defaultaction === "1", f: f[0], hosts: h.filter(own), rules: r.filter(own) }; },
+  isCut: r => r.enable === "1" && r.action === "1" && !r.externalhostref && !r.scheduleref && r.live,
+  async rules(mac) { const w = await this.wall(); if (!w) return null; const n = w.hosts.filter(h => MAC(h.mac) === mac).map(h => h.entryname); return w.rules.filter(r => n.includes(r.internalhostref)).map(r => ({ ...r, live: w.on && !w.allow })); },
+  async cut(mac, value) {
+    const w = await this.wall(); if (!w) throw new Error("وقف النت مش متاح في نسخة راوترك.");
+    if (w.on && w.allow) throw new Error("جدار الحماية عندك على وضع القايمة البيضا. غيّره من صفحة الراوتر الأول.");
+    const mine = w.hosts.filter(h => MAC(h.mac) === mac), names = mine.map(h => h.entryname);
+    if (!value) { for (const r of w.rules.filter(r => names.includes(r.internalhostref) && this.isCut({ ...r, live: true }))) await this.acts([{ t: 4, o: "RULE", s: r.stack }]); for (const h of mine.filter(h => /^app/.test(h.entryname))) try { await this.acts([{ t: 4, o: "INTERNAL_HOST", s: h.stack }]); } catch (e) { if (e.kind !== "status") throw e; } return; }
+    if (!w.on && w.rules.some(r => r.enable === "1")) throw new Error("جدار الحماية مقفول وفيه قواعد قديمة متسجلة. راجعها من صفحة الراوتر الأول.");
+    if ((await this.rules(mac)).some(this.isCut)) return;
+    const id = mac.replace(/:/g, "").slice(-8); let n = (mine.find(h => (h.type === undefined || h.type === "1") && (!h.portstart || h.portstart === "1" || h.portstart === "0")) || {}).entryname;
+    if (!n) { n = "app" + id; await this.acts([{ t: 3, o: "INTERNAL_HOST", a: { entryName: n, type: 1, mac, portStart: 1, portEnd: 65535 } }]); }
+    await this.acts([{ t: 3, o: "RULE", a: { ruleName: "app" + id, enable: 1, action: 1, direction: 1, protocol: 3, internalHostRef: n, externalHostRef: "", scheduleRef: "" } }]);
+    if (!w.on) {
+      const net = () => new Promise(ok => Native.speed("ping", (e, b, ms) => ok(!e))), was = await net();
+      await this.acts([{ t: 2, o: "FIREWALL", a: { enable: 1, defaultAction: 0 } }]); await sleep(1500);
+      if (was && !await net() && !await net()) { await this.acts([{ t: 2, o: "FIREWALL", a: { enable: 0 } }]); await this.cut(mac, false); throw new Error("جدار حماية الراوتر قفل النت عن موبايلك كمان، فرجعت كل حاجة زي ما كانت."); }
+    }
+  },
+  async aps() { return (await this.acts([{ t: 5, o: "LAN_WLAN" }]))[0].filter(w => w.ssid); },
+  async wifi() { const a = await this.aps(); if (!a.length) throw new RouterError("مقدرتش أقرا شبكات الواي فاي من نسخة راوترك.", "format"); return { merged: false, minutes: 0, aps: a.filter(w => w.enable !== "0").map(w => { const five = w.x_tp_band ? /^5/.test(w.x_tp_band) : w.stack.split(",")[1] === "2", p = w.x_tp_presharedkey; return { id: w.stack.replace(/,/g, "."), ssid: w.ssid, off: false, enc: w.beacontype || "", hidden: w.ssidadvertisementenabled === "0", key: p && !/^\*+$/.test(p) ? p : /^(None|Basic)$/i.test(w.beacontype || "") ? "" : null, label: five ? "5 جيجا" : "2.4 جيجا" }; }) }; },
+  async wifiSave(id, ssid, key) {
+    const w = (await this.aps()).find(x => x.stack === id.replace(/\./g, ",")); if (!w) throw new Error("الشبكة دي مش موجودة.");
+    const M = { WPA: ["WPA"], "11i": ["IEEE11i"], WPAand11i: ["WPA", "IEEE11i"], WPA3: ["WPA3"], WPA3and11i: ["WPA3", "IEEE11i"] }[w.beacontype]; if (!M || M.some(p => /^EAP/.test(w[p.toLowerCase() + "authenticationmode"] || ""))) throw new Error("نوع حماية الشبكة دي ما بيتغيرش من هنا. غيّره من صفحة الراوتر.");
+    const a = { SSID: ssid, BeaconType: w.beacontype }; for (const k of [...M.flatMap(p => [p + "AuthenticationMode", p + "EncryptionModes"]), "X_TP_GroupKeyUpdateInterval"]) if (w[k.toLowerCase()]) a[k] = w[k.toLowerCase()]; a.X_TP_PreSharedKey = key;
+    try { await this.acts([{ t: 2, o: "LAN_WLAN", s: w.stack, a }]); } catch (e) { if (e.kind !== "net") throw e; }
+  },
+  async reboot() { try { await this.acts([{ t: 7, o: "ACT_REBOOT" }]); } catch (e) { if (e.kind !== "net") throw e; } },
+};
+
 const KINDS = {
   g5: { title: "ZTE 5G و4G بشريحة (G5TS وعيلته)", caps: { sim: 1, bind: 1, cut: 1, rules: 1, guest: 1, wifi: 1, hw: 1 } },
   zte: { title: "ZTE H168N / H188A / H288A", d: ZT, caps: { wifi: 1, cut: 1 } },
-  hg: { title: "Huawei HG630 V2 / HG633 / DG8045", d: HW, caps: {} },
+  hg: { title: "Huawei HG630 V2 / HG633 / DG8045", d: HW, caps: { newip: 1 } },
   dn: { title: "Huawei DN8245V", d: ON, caps: {} },
+  tp: { title: "TP-Link VN020-F3 (تجريبي)", d: TP, caps: { wifi: 1, cut: 1, beta: 1 } },
 };
 async function detect(kind, hosts) {
   let seen = "", up = false;
@@ -573,12 +717,15 @@ async function detect(kind, hosts) {
     const k = /name="csrf_param"/.test(t) ? "hg" : /GetRandCount\.asp|LockLeftTime|txt_Username|hwonttoken/.test(t) ? "dn" : /Frm_Username|logintoken_lua|_sessionTmpToken|_type=loginData|ZXHN/.test(t) ? "zte" : "";
     if (k && (!kind || kind === k)) return k;
     if (kind && k) seen = k;
+    const link = /tp-?link|VN020|encrypt\.js|oid_str\.js|\/cgi\/(getParm|login)/i.test(t);
+    if (!k && (kind === "tp" || !kind && link)) { TP.page = t; if (await TP.probe()) return "tp"; }
     if (!k && (!kind || kind === "g5")) { try { const i = await post(ZERO, "zwrt_web", "web_login_info", {}); if (i.zte_web_sault || i.salt) return "g5"; } catch (e) {} }
     if (!k && (!kind || kind === "zte")) { try { if (JSON.parse((await web("GET", "/?_type=loginData&_tag=login_entry", { timeout: 6 })).text).sess_token !== undefined) return "zte"; } catch (e) {} }
-    if (/tp-?link/i.test(t)) seen = "tp";
+    if (!k && !kind && !link) { TP.page = t; if (await TP.probe()) return "tp"; }
+    if (link) seen = "tp";
   }
   if (!up) throw new RouterError("مفيش راوتر رد. اتأكد إنك على الواي فاي بتاعه، وإن عنوانه صح.", "net");
-  if (seen === "tp") throw new RouterError("ده راوتر TP-Link، ولسه مش مدعوم في البرنامج.", "unknown");
+  if (seen === "tp") throw new RouterError("ده راوتر TP-Link بس بطريقة دخول مختلفة عن VN020. انسخ التقرير وابعته في الشات عشان أضيفه.", "unknown");
   if (KINDS[seen]) throw new RouterError("الراوتر ده شكله " + KINDS[seen].title + ". غيّر النوع وجرب.", "unknown");
   throw new RouterError("الموديل ده مش معروف للبرنامج لسه. ابعت اسمه من الاستيكر عشان أضيفه.", "unknown");
 }
@@ -706,8 +853,8 @@ const API = {
   async wifi() {
     const r = await call("zwrt_wlan", "report"), a = await apNames(), k = await soft(call("zwrt_wlan", "wlan_get_key"), {}), keys = {};
     for (const x of list(k.wlan_keys)) try { keys[x.section_name] = x.key_encode ? text(unb64(dec(x.key_encode))) : ""; } catch (e) {}
-    const g = await soft(section("guest_2g"), {});
-    return { on: on(r.wifi_onoff), merged: on(r.lbd_enable), minutes: num(g.guest_active_time) || 0, aps: a.map(x => ({ id: x.section_name, ssid: x.ssid || "", off: on(x.disabled), enc: x.encryption || "", hidden: on(x.hidden), key: keys[x.section_name] === undefined ? null : keys[x.section_name] })) };
+    const g = await soft(section("guest_2g"), {}), tx = await soft(section(r.radio2 || "radio2"), {});
+    return { on: on(r.wifi_onoff), merged: on(r.lbd_enable), minutes: num(g.guest_active_time) || 0, range: num(tx.txpowerpercent), aps: a.map(x => ({ id: x.section_name, ssid: x.ssid || "", off: on(x.disabled), enc: x.encryption || "", hidden: on(x.hidden), key: keys[x.section_name] === undefined ? null : keys[x.section_name] })) };
   },
   async wifiSave({ ids, ssid, key }) {
     wifiCheck(ssid, key);
@@ -742,7 +889,7 @@ const API = {
   async more() {
     const n = await soft(call("zte_nwinfo_api", "nwinfo_get_netinfo"), {}), r = await soft(uci("zwrt_zte_mc", "reboot_schedule")), v = await soft(uci("zwrt_common_info", "common_config"), {}), l = await soft(call("zwrt_led", "get_nightmode_state"));
     const bands = x => String(x || "").split(",").filter(b => /^\d+$/.test(b));
-    return { mode: n.net_select || "", lte: bands(n.lte_band), nr: bands(n.nr5g_sa_band_lock), version: v.wa_inner_version || "", locked: !!(n.lock_nr_cell || n.lock_lte_cell),
+    return { mode: n.net_select || "", lte: bands(n.lte_band), nr: bands(n.nr5g_sa_band_lock), version: v.wa_inner_version || "", locked: [n.lock_nr_cell, n.lock_lte_cell].some(x => x && !/^[0,\s]*$/.test(String(x))), cell: !!cellOf(n), sites: (await soft(domains(), [])).length,
       reboot: r && { on: on(r.reboot_schedule_enable), mode: num(r.reboot_schedule_mode) || 1, dow: num(r.reboot_dow) || 0, dod: num(r.reboot_dod) || 1, hour: num(r.reboot_schedule_mode) === 2 ? num(r.reboot_hour2) : num(r.reboot_hour1), min: num(r.reboot_schedule_mode) === 2 ? num(r.reboot_min2) : num(r.reboot_min1) },
       led: l && { on: on(l.switch), start: l.starttime || "", end: l.endtime || "" } };
   },
@@ -753,12 +900,38 @@ const API = {
     if (nr) await call(N, "nwinfo_set_sa_bandlock", { nr5g_sa_band_lock: nr.join(",") });
     if (mode) await call(N, "nwinfo_set_netselect", { net_select: mode });
     if (!before) return { back: false };
-    await sleep(5000);
-    for (let i = 0; i < 20; i++) { if (connected(await soft(call("zwrt_data", "get_wwaniface", WEB)))) return { back: false }; await sleep(3000); }
+    if (await waitNet()) return { back: false };
     // النت ما رجعش: نرجع الإعدادات لوحدنا
     if (mode && old.net_select) await call(N, "nwinfo_set_netselect", { net_select: old.net_select });
     if (lte || nr) await call(N, "nwinfo_reset_band_cell_setting"); return { back: true };
   },
+  async cell({ value }) { // تثبيت على برج 5G الحالي، ولو النت ما رجعش بيتفك لوحده
+    const N = "zte_nwinfo_api"; if (!value) { await call(N, "nwinfo_reset_band_cell_setting"); return { back: false }; }
+    const n = await call(N, "nwinfo_get_netinfo"), c = cellOf(n); if (!c) throw new Error("التثبيت بيشتغل بس لما الراوتر يكون على 5G مستقل (SA).");
+    await call(N, "nwinfo_lock_nr_cell", { lock_nr_pci: c.pci, lock_nr_earfcn: c.ch, lock_nr_cell_band: c.band });
+    if (await waitNet()) return { back: false }; await call(N, "nwinfo_reset_band_cell_setting"); return { back: true };
+  },
+  async sites() { return { items: await domains() }; },
+  async addSite({ site }) {
+    site = site.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#:]/)[0];
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(site)) throw new Error("اكتب عنوان الموقع زي facebook.com");
+    if ((await domains()).some(d => d.site === site)) throw new Error("الموقع ده ممنوع أصلًا.");
+    await call("zwrt_router.api", "router_set_domain_filter", { action: "add", enable: 1, target: "DROP", fqdn: site });
+    await sleep(800); const items = await domains(); if (!items.some(d => d.site === site)) throw new Error("الراوتر ما حفظش الموقع."); return { items };
+  },
+  async delSite({ id }) { await call("zwrt_router.api", "router_set_domain_filter", { action: "delete", section_id: [id] }); await sleep(800); const items = await domains(); if (items.some(d => d.id === id)) throw new Error("الراوتر ما مسحش الموقع."); return { items }; },
+  async range({ value }) {
+    if (![100, 80, 40].includes(value)) throw new Error("اختيار مش معروف."); const r = await call("zwrt_wlan", "report"), cmd = {};
+    for (const x of [r.radio2 || "radio2", r.radio5 || "radio5"]) cmd[x] = { txpowerpercent: String(value) };
+    await call("zwrt_wlan", "set", cmd); await wlanIdle(); if (num((await section(r.radio2 || "radio2")).txpowerpercent) !== value) throw new Error("الراوتر ما حفظش التعديل."); return {};
+  },
+  async speed() { // بيقيس من الموبايل للنت عن طريق Cloudflare
+    const run = k => new Promise((ok, no) => Native.speed(k, (e, bytes, ms) => e ? no(new Error("مقدرتش أوصل لسيرفر القياس. اتأكد إن النت شغال.")) : ok({ bytes, ms })));
+    let ping = null; for (let i = 0; i < 5; i++) { const p = await run("ping"); if (i) ping = ping === null ? p.ms : Math.min(ping, p.ms); }
+    const d = await run("down"), u = await run("up"); return { ping: Math.round(ping), down: d.bytes / d.ms * 1000, up: u.bytes / u.ms * 1000 };
+  },
+  async qr({ ssid, key }) { const e = s => String(s).replace(/([\\;,":])/g, "\\$1"); return { img: Native.qr("WIFI:T:" + (key ? "WPA" : "nopass") + ";S:" + e(ssid) + ";" + (key ? "P:" + e(key) + ";" : "") + ";") }; },
+  async diag() { Pasteboard.copyString(["تقرير اتصال الراوتر", ...DIAG].join("\n")); return {}; },
   async netReset() { await call("zte_nwinfo_api", "nwinfo_reset_band_cell_setting"); await call("zte_nwinfo_api", "nwinfo_set_netselect", { net_select: "NETWORK_auto" }); return {}; },
   async reboot() { await call("zwrt_mc.device.manager", "device_reboot", { moduleName: "web" }); R.sid = null; return {}; },
   async rebootPlan({ value, mode, dow, dod, hour, min }) {
@@ -789,15 +962,20 @@ const ALT = {
   },
   async rename({ mac, name }) { name = name.trim().slice(0, 32); if (!name) throw new Error("اكتب اسم للجهاز."); S.names[MAC(mac)] = name; save(); return {}; },
   async block({ mac, value, kind }) { mac = MAC(mac); if (value) guard(mac); await D().block(mac, !!value, kind); await verify(mac, !!value); return {}; },
-  async rules({ mac }) { const r = D().rules ? await D().rules(MAC(mac)) : null; return r ? { cut: r.some(D().isCut), items: [] } : { none: true, cut: false, items: [] }; },
+  async rules({ mac }) { const r = D().rules ? await D().rules(MAC(mac)) : null, limit = D().limit ? await soft(D().limit(MAC(mac))) : null; return r ? { cut: r.some(D().isCut), items: [], limit } : { none: true, cut: false, items: [], limit }; },
+  async limit({ mac, mbps }) {
+    mac = MAC(mac); if (!isMac(mac)) throw new Error("عنوان الجهاز مش صحيح."); if (mbps && !(mbps >= 0.5 && mbps <= 1000)) throw new Error("السرعة لازم تكون من نص ميجا لـ 1000.");
+    await D().setLimit(mac, mbps || 0); await sleep(500); if (Math.abs(await D().limit(mac) - (mbps || 0)) > 0.01) throw new Error("الراوتر ما حفظش السرعة."); return {};
+  },
+  async newIp() { if (!D().newIp) throw new Error("الميزة دي مش متاحة على الراوتر ده."); return D().newIp(); },
   async cut({ mac, value }) { mac = MAC(mac); if (value) guard(mac); await D().cut(mac, !!value); await sleep(800); if ((await D().rules(mac)).some(D().isCut) !== !!value) throw new Error("الراوتر ما حفظش التعديل."); return {}; },
   wifi: () => D().wifi(),
   async wifiSave({ ids, ssid, key }) { wifiCheck(ssid, key); await D().wifiSave(ids[0], ssid, key); return {}; },
   async more() { return {}; },
   async reboot() { await D().reboot(); return {}; },
-  async report() { const L = ["تقرير برنامج الراوتر", "نوع: " + R.kind + (R.kind === "zte" ? (ZT.v2 ? " 2" : " 1") + (ZT.pem ? " rsa" : "") : "")]; for (const f of ["home", "devices", "wifi"]) { if (!D()[f]) continue; let x; try { x = "OK " + JSON.stringify(shape(await D()[f]())); } catch (e) { x = "ERR " + (e.kind || "") + " " + e.message; } L.push(f + ": " + x); } Pasteboard.copyString(L.join("\n")); return {}; },
+  async report() { const L = ["تقرير برنامج الراوتر", "نوع: " + R.kind + (R.kind === "zte" ? (ZT.v2 ? " 2" : " 1") + (ZT.pem ? " rsa" : "") : "")]; for (const f of ["home", "devices", "wifi"]) { if (!D()[f]) continue; let x; try { x = "OK " + JSON.stringify(shape(await D()[f]())); } catch (e) { x = "ERR " + (e.kind || "") + " " + e.message; } L.push(f + ": " + x); } if (R.kind === "tp") L.push("طريقة: " + TP.mode, "مش متاح: " + [...TP.no].join(",")); L.push(...DIAG.slice(-25)); Pasteboard.copyString(L.join("\n")); return {}; },
 };
-const SHARED = ["start", "kinds", "logout", "setMe", "approve", "page"];
+const SHARED = ["start", "kinds", "logout", "setMe", "approve", "page", "speed", "qr", "diag"];
 async function dispatch(name, args) {
   if (R.kind === "g5" || SHARED.includes(name)) { if (!Object.prototype.hasOwnProperty.call(API, name)) throw new Error("أمر غير معروف"); return API[name](args); }
   if (!Object.prototype.hasOwnProperty.call(ALT, name)) throw new Error("الميزة دي مش متاحة على الراوتر ده.");

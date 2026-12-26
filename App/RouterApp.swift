@@ -3,6 +3,8 @@ import WebKit
 import JavaScriptCore
 import CryptoKit
 import Security
+import CommonCrypto
+import CoreImage.CIFilterBuiltins
 
 @main struct RouterApp: App {
     var body: some Scene { WindowGroup { Screen().ignoresSafeArea() } }
@@ -26,14 +28,18 @@ func isLocal(_ host: String?) -> Bool {
 }
 
 final class Net: NSObject, URLSessionTaskDelegate {
-    lazy var session: URLSession = {
+    lazy var session = make(6)
+    /// راوترات زي TP-Link بتقبل اتصال واحد بس في نفس اللحظة
+    lazy var single = make(1)
+    private func make(_ n: Int) -> URLSession {
         let c = URLSessionConfiguration.ephemeral
+        c.httpMaximumConnectionsPerHost = n
         c.httpShouldSetCookies = false; c.httpCookieAcceptPolicy = .never
         c.allowsCellularAccess = false; c.connectionProxyDictionary = [:]
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.tlsMinimumSupportedProtocolVersion = .TLSv10 // راوترات قديمة
         return URLSession(configuration: c, delegate: self, delegateQueue: .main)
-    }()
+    }
     func urlSession(_ s: URLSession, task: URLSessionTask, didReceive ch: URLAuthenticationChallenge, completionHandler done: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         // شهادة الراوتر موقعة ذاتيا، فبنقبلها للعناوين المحلية بس
         if ch.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust, isLocal(ch.protectionSpace.host), let t = ch.protectionSpace.serverTrust { done(.useCredential, URLCredential(trust: t)) }
@@ -41,6 +47,39 @@ final class Net: NSObject, URLSessionTaskDelegate {
     }
     func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest q: URLRequest, completionHandler done: @escaping (URLRequest?) -> Void) {
         done(isLocal(q.url?.host) ? q : nil)
+    }
+}
+
+/// قياس سرعة النت: السيرفر الوحيد اللي برة شبكة البيت، ومن غير أي بيانات عنك
+final class Speed: NSObject, URLSessionDataDelegate {
+    private static var running: Set<Speed> = []
+    private let kind: String, done: (String?, Double, Double) -> Void
+    private var bytes = 0.0, left = 0, t0 = Date(), started = false, ended = false, s: URLSession!
+    init(_ k: String, _ d: @escaping (String?, Double, Double) -> Void) {
+        kind = k; done = d; super.init(); Speed.running.insert(self)
+        s = URLSession(configuration: Speed.cfg, delegate: self, delegateQueue: .main)
+        let n = k == "ping" ? 1 : 4, size = k == "down" ? 15_000_000 : 0
+        left = n; t0 = Date()
+        for _ in 0..<n {
+            if k == "up" {
+                var q = URLRequest(url: URL(string: "https://speed.cloudflare.com/__up")!); q.httpMethod = "POST"
+                s.uploadTask(with: q, from: Data(count: 5_000_000)).resume()
+            } else { s.dataTask(with: URL(string: "https://speed.cloudflare.com/__down?bytes=\(size)")!).resume() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (k == "ping" ? 6 : 9)) { [weak self] in self?.end() }
+    }
+    private static let cfg: URLSessionConfiguration = { let c = URLSessionConfiguration.ephemeral; c.allowsCellularAccess = false; c.requestCachePolicy = .reloadIgnoringLocalCacheData; return c }()
+    private func add(_ n: Double) { if !started { started = true; t0 = Date() } else { bytes += n } }
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive d: Data) { if kind == "down", (dataTask.response as? HTTPURLResponse)?.statusCode == 200 { add(Double(d.count)) } }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didSendBodyData n: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) { add(Double(n)) }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError e: Error?) {
+        if kind == "ping" { finish((task.response as? HTTPURLResponse) == nil ? "net" : nil); return }
+        left -= 1; if left == 0 { end() }
+    }
+    private func end() { finish(kind != "ping" && bytes > 0 ? nil : "net") }
+    private func finish(_ e: String?) {
+        guard !ended else { return }; ended = true
+        let ms = max(1, Date().timeIntervalSince(t0) * 1000); s.invalidateAndCancel(); done(e, bytes, ms); Speed.running.remove(self)
     }
 }
 
@@ -103,20 +142,41 @@ final class Engine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             q.httpMethod = o["method"] as? String ?? "GET"
             for (k, v) in o["headers"] as? [String: String] ?? [:] { q.setValue(v, forHTTPHeaderField: k) }
             if q.httpMethod == "POST" { q.httpBody = Data((o["body"] as? String ?? "").utf8) }
-            self.net.session.dataTask(with: q) { d, r, e in
+            ((o["single"] as? Bool ?? false) ? self.net.single : self.net.session).dataTask(with: q) { d, r, e in
                 guard let r = r as? HTTPURLResponse, let u = r.url else { done.call(withArguments: [e?.localizedDescription ?? "net"]); return }
                 let ck = HTTPCookie.cookies(withResponseHeaderFields: r.allHeaderFields as? [String: String] ?? [:], for: u).map { ["name": $0.name, "value": $0.value] }
                 let cj = String(decoding: (try? JSONSerialization.data(withJSONObject: ck)) ?? Data("[]".utf8), as: UTF8.self)
                 done.call(withArguments: [NSNull(), r.statusCode, cj, String(decoding: d ?? Data(), as: UTF8.self)])
             }.resume()
         }
+        let md5: @convention(block) (String) -> String = { Insecure.MD5.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+        let aesEnc: @convention(block) (String, String, String) -> String? = { k, v, s in Engine.cbc(kCCEncrypt, k, v, Data(s.utf8))?.base64EncodedString() }
+        let aesDec: @convention(block) (String, String, String) -> String? = { k, v, s in Data(base64Encoded: s, options: .ignoreUnknownCharacters).flatMap { Engine.cbc(kCCDecrypt, k, v, $0) }.map { String(decoding: $0, as: UTF8.self) } }
+        let speed: @convention(block) (String, JSValue) -> Void = { k, f in _ = Speed(k) { e, b, ms in f.call(withArguments: [e as Any? ?? NSNull(), b, ms]) } }
+        let qr: @convention(block) (String) -> String = { t in
+            let f = CIFilter.qrCodeGenerator(); f.message = Data(t.utf8); f.correctionLevel = "M"
+            guard let i = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)), let g = CIContext().createCGImage(i, from: i.extent), let p = UIImage(cgImage: g).pngData() else { return "" }
+            return p.base64EncodedString()
+        }
+        add("md5", md5); add("aesEnc", aesEnc); add("aesDec", aesDec); add("speed", speed); add("qr", qr)
         add("timer", timer); add("uuid", uuid); add("ip", ip); add("browse", browse); add("copy", copy); add("load", load); add("store", store)
         add("kcGet", kcGet); add("kcSet", kcSet); add("reply", reply); add("seal", seal); add("open", open); add("http", http)
         js.setObject(n, forKeyedSubscript: "Native" as NSString)
         #if DEBUG
         if let t = UserDefaults.standard.string(forKey: "testhost") { js.setObject(t, forKeyedSubscript: "TEST_HOST" as NSString) }
         if let t = UserDefaults.standard.string(forKey: "testpw") { js.setObject(t, forKeyedSubscript: "TEST_PW" as NSString) }
+        if let t = UserDefaults.standard.string(forKey: "testdo") { // أوامر بتتنفذ لوحدها في اختبار المحاكي
+            let r: @convention(block) (String) -> Void = { print("TESTDO", $0.prefix(600)); fflush(stdout) }
+            js.setObject(r, forKeyedSubscript: "TEST_LOG" as NSString)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in self?.js.evaluateScript("(async()=>{for(const n of '\(t)'.split(',')){let x;try{x='OK '+JSON.stringify(await dispatch(n,{ssid:'a',key:'b'}))}catch(e){x='ERR '+e.message}TEST_LOG(n+' '+x)}})()") }
+        }
         #endif
+    }
+    static func cbc(_ op: Int, _ key: String, _ iv: String, _ d: Data) -> Data? {
+        let k = [UInt8](key.utf8), v = [UInt8](iv.utf8), i = [UInt8](d); guard k.count == 16, v.count == 16 else { return nil }
+        var o = [UInt8](repeating: 0, count: i.count + 16), n = 0
+        guard CCCrypt(CCOperation(op), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding), k, 16, v, i, i.count, &o, o.count, &n) == kCCSuccess else { return nil }
+        return Data(o.prefix(n))
     }
     static func hex(_ s: String) -> Data {
         var d = Data(); var i = s.startIndex

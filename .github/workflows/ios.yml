@@ -4,7 +4,7 @@ concurrency: {group: ios, cancel-in-progress: true}
 permissions: {contents: write}
 jobs:
   build:
-    strategy: {fail-fast: false, matrix: {os: [macos-15-intel, macos-26-intel, macos-15, macos-26]}}
+    strategy: {fail-fast: false, matrix: {os: [macos-26-intel, macos-15, macos-26]}}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -28,6 +28,14 @@ jobs:
           # فتح تاني من غير باسورد: لازم يدخل لوحده
           xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099; sleep 20; xcrun simctl io $DEV screenshot out/second-open.png
           cat out/mock.log; test "$(grep -c LOGIN-OK out/mock.log)" -ge 2
+          # VN020: تشفير TLS 1.0 قديم واتصال واحد في المرة، وكل أوامر القراية من جوه البرنامج نفسه
+          for v in plain query; do
+            node mock/tp.js $v 8443 > out/tp-$v.log 2>&1 & TP=$!; sleep 4
+            xcrun simctl terminate $DEV eg.router.app || true; xcrun simctl uninstall $DEV eg.router.app; xcrun simctl install $DEV dd/Build/Products/Debug-iphonesimulator/Router.app
+            (xcrun simctl launch --console-pty $DEV eg.router.app -testhost 127.0.0.1:8443 -testpw pw -testdo home,devices,wifi,qr,speed > out/app-$v.log 2>&1 &)
+            sleep 60; xcrun simctl io $DEV screenshot out/tp-$v.png; kill $TP; cat out/tp-$v.log; grep -E 'TESTDO|JSERR' out/app-$v.log | cut -c1-500
+            test "$(grep -c 'TESTDO .* OK' out/app-$v.log)" -ge 5
+          done
       - name: Save output to a branch
         if: always()
         run: |
