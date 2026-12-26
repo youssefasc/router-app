@@ -95,7 +95,7 @@ final class Engine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         super.init()
         web.configuration.userContentController.add(self, name: "router")
         web.navigationDelegate = self
-        web.isOpaque = false; web.backgroundColor = UIColor(red: 0.247, green: 0.176, blue: 0.878, alpha: 1); web.scrollView.bounces = false
+        web.isOpaque = false; web.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.031, green: 0.051, blue: 0.141, alpha: 1) : UIColor(red: 0.902, green: 0.941, blue: 0.984, alpha: 1) }; web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.keyboardDismissMode = .interactive
         bridge()
