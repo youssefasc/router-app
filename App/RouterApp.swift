@@ -58,7 +58,7 @@ final class Speed: NSObject, URLSessionDataDelegate {
     init(_ k: String, _ d: @escaping (String?, Double, Double) -> Void) {
         kind = k; done = d; super.init(); Speed.running.insert(self)
         s = URLSession(configuration: Speed.cfg, delegate: self, delegateQueue: .main)
-        let n = k == "ping" ? 1 : 4, size = k == "down" ? 15_000_000 : 0
+        let n = k == "ping" ? 1 : k == "down" ? 6 : 4, size = k == "down" ? 10_000_000 : 0 // السيرفر بيقبل أحجام معينة بس
         left = n; t0 = Date()
         for _ in 0..<n {
             if k == "up" {
