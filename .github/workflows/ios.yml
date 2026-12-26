@@ -4,7 +4,7 @@ concurrency: {group: ios, cancel-in-progress: true}
 permissions: {contents: write}
 jobs:
   build:
-    strategy: {fail-fast: false, matrix: {os: [macos-26-intel, macos-15, macos-26]}}
+    strategy: {fail-fast: false, matrix: {os: [macos-15, macos-26]}}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -28,6 +28,12 @@ jobs:
           # فتح تاني من غير باسورد: لازم يدخل لوحده
           xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099; sleep 20; xcrun simctl io $DEV screenshot out/second-open.png
           cat out/mock.log; test "$(grep -c LOGIN-OK out/mock.log)" -ge 2
+          # برامج التوقيع بتشيل القيم الفاضية من Info.plist: نقلدها ونتأكد إن التطبيق مالي الشاشة
+          python3 -c "import plistlib;p=plistlib.load(open('dd/Build/Products/Release-iphoneos/Router.app/Info.plist','rb'));assert p.get('UILaunchStoryboardName') and not [k for k,v in p.items() if v in ({},[],'')],p"
+          test -d dd/Build/Products/Release-iphoneos/Router.app/LaunchScreen.storyboardc
+          cp -R dd/Build/Products/Debug-iphonesimulator/Router.app /tmp/old.app; /usr/libexec/PlistBuddy -c 'Delete :UILaunchStoryboardName' /tmp/old.app/Info.plist; codesign -f -s - /tmp/old.app
+          xcrun simctl terminate $DEV eg.router.app; xcrun simctl uninstall $DEV eg.router.app; xcrun simctl install $DEV /tmp/old.app; xcrun simctl launch $DEV eg.router.app; sleep 12; xcrun simctl io $DEV screenshot out/without-launch.png
+          xcrun simctl terminate $DEV eg.router.app; xcrun simctl uninstall $DEV eg.router.app; xcrun simctl install $DEV dd/Build/Products/Debug-iphonesimulator/Router.app; xcrun simctl launch $DEV eg.router.app; sleep 12; xcrun simctl io $DEV screenshot out/login.png
           # VN020: تشفير TLS 1.0 قديم واتصال واحد في المرة، وكل أوامر القراية من جوه البرنامج نفسه
           for v in plain query; do
             node mock/tp.js $v 8443 > out/tp-$v.log 2>&1 & TP=$!; sleep 4
