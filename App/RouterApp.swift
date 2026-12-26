@@ -95,13 +95,14 @@ final class Engine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         super.init()
         web.configuration.userContentController.add(self, name: "router")
         web.navigationDelegate = self
-        web.isOpaque = false; web.backgroundColor = .systemBackground
+        web.isOpaque = false; web.backgroundColor = UIColor(red: 0.247, green: 0.176, blue: 0.878, alpha: 1); web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.keyboardDismissMode = .interactive
         bridge()
         js.evaluateScript(text("engine", "js"))
-        web.loadHTMLString(text("ui", "html"), baseURL: nil)
+        web.loadHTMLString(page, baseURL: nil)
     }
+    private var page: String { text("ui", "html").replacingOccurrences(of: "/*FONT*/", with: text("font", "css")) }
     private func text(_ n: String, _ e: String) -> String { (try? String(contentsOf: Bundle.main.url(forResource: n, withExtension: e)!, encoding: .utf8)) ?? "" }
 
     func userContentController(_ u: WKUserContentController, didReceive m: WKScriptMessage) {
@@ -110,7 +111,7 @@ final class Engine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(a.navigationType == .other ? .allow : .cancel)
     }
-    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.loadHTMLString(text("ui", "html"), baseURL: nil) }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.loadHTMLString(page, baseURL: nil) }
 
     private func bridge() {
         js.exceptionHandler = { _, e in print("JSERR", e?.toString() ?? "") }
