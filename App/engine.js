@@ -739,7 +739,7 @@ const API = {
     if (!a.password && R.live && R.password) return { need: false, kind: R.kind, title: KINDS[R.kind].title, caps: KINDS[R.kind].caps };
     R.live = false;
     if (a.password) PENDING = a; else if (PENDING) a = PENDING; // لو الراوتر ما ردش أول مرة، ما نطلبش الباسورد تاني
-    if (typeof TEST_PW === "string" && !a.password && !Keychain.contains(KEY_PW)) a = { password: TEST_PW, remember: true };
+    if (typeof TEST_PW === "string" && !a.password) a = { password: TEST_PW, remember: true };
     if (a.password) { R.password = a.password; R.user = (a.user || "").trim() || "admin"; }
     else if (!R.password && Keychain.contains(KEY_PW) && last) { R.password = Keychain.get(KEY_PW); R.user = last.user; }
     if (!R.password) return need;
@@ -926,7 +926,7 @@ const API = {
     await call("zwrt_wlan", "set", cmd); await wlanIdle(); if (num((await section(r.radio2 || "radio2")).txpowerpercent) !== value) throw new Error("الراوتر ما حفظش التعديل."); return {};
   },
   async speed() { // بيقيس من الموبايل للنت عن طريق Cloudflare
-    const run = k => new Promise((ok, no) => Native.speed(k, (e, bytes, ms) => e ? no(new Error("مقدرتش أوصل لسيرفر القياس. اتأكد إن النت شغال.")) : ok({ bytes, ms })));
+    const run = k => new Promise((ok, no) => Native.speed(k, (e, bytes, ms) => e ? (DIAG.push("speed " + k + " " + e), no)(new Error("مقدرتش أوصل لسيرفر القياس. اتأكد إن النت شغال.")) : ok({ bytes, ms })));
     let ping = null; for (let i = 0; i < 5; i++) { const p = await run("ping"); if (i) ping = ping === null ? p.ms : Math.min(ping, p.ms); }
     const d = await run("down"), u = await run("up"); return { ping: Math.round(ping), down: d.bytes / d.ms * 1000, up: u.bytes / u.ms * 1000 };
   },

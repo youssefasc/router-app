@@ -54,7 +54,7 @@ final class Net: NSObject, URLSessionTaskDelegate {
 final class Speed: NSObject, URLSessionDataDelegate {
     private static var running: Set<Speed> = []
     private let kind: String, done: (String?, Double, Double) -> Void
-    private var bytes = 0.0, left = 0, t0 = Date(), started = false, ended = false, s: URLSession!
+    private var last = "timeout", bytes = 0.0, left = 0, t0 = Date(), started = false, ended = false, s: URLSession!
     init(_ k: String, _ d: @escaping (String?, Double, Double) -> Void) {
         kind = k; done = d; super.init(); Speed.running.insert(self)
         s = URLSession(configuration: Speed.cfg, delegate: self, delegateQueue: .main)
@@ -73,10 +73,11 @@ final class Speed: NSObject, URLSessionDataDelegate {
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive d: Data) { if kind == "down", (dataTask.response as? HTTPURLResponse)?.statusCode == 200 { add(Double(d.count)) } }
     func urlSession(_ s: URLSession, task: URLSessionTask, didSendBodyData n: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) { add(Double(n)) }
     func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError e: Error?) {
-        if kind == "ping" { finish((task.response as? HTTPURLResponse) == nil ? "net" : nil); return }
+        if kind == "ping" { finish((task.response as? HTTPURLResponse) == nil ? (e.map { "\(($0 as NSError).code)" } ?? "net") : nil); return }
+        if let e { last = "\((e as NSError).code)" } else if let c = (task.response as? HTTPURLResponse)?.statusCode, c >= 400 { last = "http \(c)" }
         left -= 1; if left == 0 { end() }
     }
-    private func end() { finish(kind != "ping" && bytes > 0 ? nil : "net") }
+    private func end() { finish(kind != "ping" && bytes > 0 ? nil : last) }
     private func finish(_ e: String?) {
         guard !ended else { return }; ended = true
         let ms = max(1, Date().timeIntervalSince(t0) * 1000); s.invalidateAndCancel(); done(e, bytes, ms); Speed.running.remove(self)
@@ -152,7 +153,7 @@ final class Engine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let md5: @convention(block) (String) -> String = { Insecure.MD5.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
         let aesEnc: @convention(block) (String, String, String) -> String? = { k, v, s in Engine.cbc(kCCEncrypt, k, v, Data(s.utf8))?.base64EncodedString() }
         let aesDec: @convention(block) (String, String, String) -> String? = { k, v, s in Data(base64Encoded: s, options: .ignoreUnknownCharacters).flatMap { Engine.cbc(kCCDecrypt, k, v, $0) }.map { String(decoding: $0, as: UTF8.self) } }
-        let speed: @convention(block) (String, JSValue) -> Void = { k, f in _ = Speed(k) { e, b, ms in f.call(withArguments: [e as Any? ?? NSNull(), b, ms]) } }
+        let speed: @convention(block) (String, JSValue) -> Void = { k, f in _ = Speed(k) { e, b, ms in let er: Any = e.map { $0 as Any } ?? NSNull(); f.call(withArguments: [er, b, ms]) } }
         let qr: @convention(block) (String) -> String = { t in
             let f = CIFilter.qrCodeGenerator(); f.message = Data(t.utf8); f.correctionLevel = "M"
             guard let i = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)), let g = CIContext().createCGImage(i, from: i.extent), let p = UIImage(cgImage: g).pngData() else { return "" }
@@ -168,7 +169,7 @@ final class Engine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if let t = UserDefaults.standard.string(forKey: "testdo") { // أوامر بتتنفذ لوحدها في اختبار المحاكي
             let r: @convention(block) (String) -> Void = { print("TESTDO", $0.prefix(600)); fflush(stdout) }
             js.setObject(r, forKeyedSubscript: "TEST_LOG" as NSString)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in self?.js.evaluateScript("(async()=>{for(const n of '\(t)'.split(',')){let x;try{x='OK '+JSON.stringify(await dispatch(n,{ssid:'a',key:'b'}))}catch(e){x='ERR '+e.message}TEST_LOG(n+' '+x)}})()") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 22) { [weak self] in self?.js.evaluateScript("(async()=>{for(const n of '\(t)'.split(',')){let x;try{x='OK '+JSON.stringify(await dispatch(n,{ssid:'a',key:'b'}))}catch(e){x='ERR '+e.message}TEST_LOG(n+' '+x)}TEST_LOG('diag '+DIAG.slice(-12).join(' | '))})()") }
         }
         #endif
     }

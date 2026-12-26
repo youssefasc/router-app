@@ -33,7 +33,7 @@ jobs:
             node mock/tp.js $v 8443 > out/tp-$v.log 2>&1 & TP=$!; sleep 4
             xcrun simctl terminate $DEV eg.router.app || true; xcrun simctl uninstall $DEV eg.router.app; xcrun simctl install $DEV dd/Build/Products/Debug-iphonesimulator/Router.app
             (xcrun simctl launch --console-pty $DEV eg.router.app -testhost 127.0.0.1:8443 -testpw pw -testdo home,devices,wifi,qr,speed > out/app-$v.log 2>&1 &)
-            sleep 60; xcrun simctl io $DEV screenshot out/tp-$v.png; kill $TP; cat out/tp-$v.log; grep -E 'TESTDO|JSERR' out/app-$v.log | cut -c1-500
+            sleep 85; xcrun simctl io $DEV screenshot out/tp-$v.png; kill $TP; cat out/tp-$v.log; grep -E 'TESTDO|JSERR' out/app-$v.log | cut -c1-500
             test "$(grep -c 'TESTDO .* OK' out/app-$v.log)" -ge 5
           done
       - name: Save output to a branch
