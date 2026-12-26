@@ -599,7 +599,7 @@ const API = {
     const host = a.password ? (a.host || "").trim() : last.host, kind = a.password ? a.kind || "" : last.kind;
     if (host && !(typeof TEST_HOST === "string" && host === TEST_HOST) && !/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d{1,3}){2,3}$/.test(host)) throw new RouterError("عنوان الراوتر مش صحيح. زي 192.168.1.1", "unknown");
     R.sid = R.key = R.token = null; R.denied.clear(); NET.jar = {}; NET.last = null;
-    const own = Phone.ip() ? Phone.ip().replace(/\.\d+$/, ".1") : "", hosts = host ? [host] : [...new Set([...(own ? [own] : []), ...HOSTS])];
+    const own = typeof TEST_HOST === "string" ? TEST_HOST : Phone.ip() ? Phone.ip().replace(/\.\d+$/, ".1") : "", hosts = host ? [host] : [...new Set([...(own ? [own] : []), ...HOSTS])];
     try { R.kind = await detect(kind, hosts); }
     catch (e) { if (e.kind !== "net" || !a.password) throw e; await sleep(4000); R.kind = await detect(kind, hosts); } // أول مرة: مستنيين موافقة إذن الشبكة المحلية
     if (R.kind === "g5") await login(); else await KINDS[R.kind].d.login(); // الباسورد المحفوظ ما بيتمسحش لو الدخول فشل

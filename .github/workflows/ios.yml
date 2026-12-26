@@ -1,6 +1,7 @@
 name: IPA
-on: [push, workflow_dispatch]
-permissions: {contents: read}
+on: {push: {branches: [main]}, workflow_dispatch: {}}
+concurrency: {group: ios, cancel-in-progress: true}
+permissions: {contents: write}
 jobs:
   build:
     strategy: {fail-fast: false, matrix: {os: [macos-15-intel, macos-26-intel, macos-15, macos-26]}}
@@ -22,11 +23,13 @@ jobs:
           xcodebuild -project Router.xcodeproj -scheme Router -destination "id=$DEV" -derivedDataPath dd build 2>&1 | grep -E "error:|BUILD"
           node mock/server.js > out/mock.log 2>&1 & sleep 1
           xcrun simctl install $DEV dd/Build/Products/Debug-iphonesimulator/Router.app
-          xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099 -testpw router-pw; sleep 15; xcrun simctl io $DEV screenshot out/home.png
+          xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099 -testpw router-pw; sleep 25; xcrun simctl io $DEV screenshot out/home.png
           xcrun simctl terminate $DEV eg.router.app
           # فتح تاني من غير باسورد: لازم يدخل لوحده
-          xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099; sleep 12; xcrun simctl io $DEV screenshot out/second-open.png
+          xcrun simctl launch $DEV eg.router.app -testhost 127.0.0.1:8099; sleep 20; xcrun simctl io $DEV screenshot out/second-open.png
           cat out/mock.log; test "$(grep -c LOGIN-OK out/mock.log)" -ge 2
-      - uses: actions/upload-artifact@v4
+      - name: Save output to a branch
         if: always()
-        with: {name: 'router-${{ matrix.os }}', path: out}
+        run: |
+          cd out && git init -q -b "build-${{ matrix.os }}" && git config user.name bot && git config user.email bot@users.noreply.github.com && git add -A && git commit -qm "build ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "build-${{ matrix.os }}"
